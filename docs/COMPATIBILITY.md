@@ -2,7 +2,9 @@
 
 ## 支持版本
 
-DCAR 1.2.3 固定支持 DSH **0.1.7-rc.2**、**0.2.0-rc.2**、**0.2.1-rc.2**、**0.2.1-rc.5** 和 **0.2.2-rc.1**。关键路径使用官方扩展点 `tools/pre-execute`、权限 Session 投影、命令注册表、文件系统解析和 `ctx.llm.stream`。
+DCAR 1.3.0 支持 DSH **0.1.7-rc.2**、**0.2.0-rc.2**、**0.2.1-rc.2**、**0.2.1-rc.5**、**0.2.2-rc.1** 和 **0.2.2-rc.5**。关键路径使用官方扩展点 `tools/pre-execute`、权限 Session 投影、命令注册表、文件系统解析和 `ctx.llm.stream`。
+
+[DSH 0.2.2-rc.5 源码基线](https://github.com/deepseek-ai/deepseek-harness/tree/9c2670d3bce5275e0d1610272958121af87787bb)。Desktop/Web 的新审批面板通过 DSH 的客户端插件和结构化用户询问提供，决定仍由原生审批服务记录。缺少结构化答复服务时回退到原生审批。会话上下文可读取旧格式的原生工具结果及新版工具消息。
 
 DSH 0.2.2-rc.1 的权限初始化移到 Agent 发布阶段，DCAR 在同一阶段设置 CAutoR 默认值并读取子 Agent 已捕获的委派权限。默认值持久化适配 Cordis 4.1，审查与说明翻译都附带宿主要求的会话 ID 与请求用途。新版集成测试使用 DSH 原生工具执行器。[DSH 0.2.2-rc.1 源码基线](https://github.com/deepseek-ai/deepseek-harness/tree/66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db)
 
@@ -30,7 +32,7 @@ DSH Web/desktop 的权限 UI 从该 `catalog()` 读取选项，自定义标签�
 
 ## 已运行的检查
 
-见 `TEST_REPORT.md` 与 `test-results/`。五个版本分别安装对应的 DSH npm 包并运行插件测试。最早两个版本跳过三个依赖会话目录服务的用例。测试使用真实 Cordis、权限目录、Session、Session 投影、工具执行管线、原生文件读写工具、原生审批和命令服务，模型响应由本地测试 Adapter 提供。
+见 `TEST_REPORT.md` 与 `test-results/`。兼容性矩阵分别安装对应的 DSH npm 包并运行插件测试。最早两个版本跳过依赖会话目录服务的用例。测试使用真实 Cordis、权限目录、Session、Session 投影、工具执行管线、原生文件读写工具、原生审批和命令服务，模型响应由本地测试 Adapter 提供。
 
 覆盖本地零模型写入、按需升级、拒绝不执行、询问只在批准后执行、符号链接和目录前缀、Shell 混合语法、PTC 内部调用、子 Agent 与创建竞态、卸载回退、缺失审查提供者、配置验证、模型路由、重试、超时、并发、缓存和默认日志参数省略。
 

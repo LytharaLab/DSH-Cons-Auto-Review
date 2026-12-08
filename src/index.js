@@ -3,6 +3,7 @@ import z from "@deepseek-ai/schemastery";
 import pkg from "../package.json" with { type: "json" };
 import { DEFAULTS, resolveConfig, patchConfig } from "./config.js";
 import { ReviewEngine } from "./engine.js";
+import { ApprovalChoices } from "./approval-choices.js";
 import { attachPermissionAdapter } from "./permission-adapter.js";
 import { attachDefaultPersistence } from "./preset-defaults.js";
 import { setApprovalPolicy } from "@deepseek-ai/dsh-user-approval";
@@ -98,6 +99,8 @@ export function apply(ctx, input = {}) {
     overrides = new WeakMap(),
     inherited = new WeakSet(),
     active = new Set();
+  const approvals = new ApprovalChoices(ctx, engine.lifecycle.signal);
+  engine.approvals = approvals;
   let handoff = Object.getOwnPropertyDescriptor(ctx.fiber, handoffKey)?.value;
   if (!handoff) {
     handoff = new WeakMap();
@@ -148,6 +151,7 @@ export function apply(ctx, input = {}) {
   }
   ctx.effect(function* () {
     yield attachPermissionAdapter(presets);
+    yield ctx.on("approval/request", (request, next) => approvals.answer(request, next), { prepend: true });
     for (const session of ctx.sessions.list()) markInherited(session);
     yield stopSessionCreated = ctx.on(
       "session/created",
@@ -195,7 +199,10 @@ export function apply(ctx, input = {}) {
               );
           if (!accepting || exec.signal.aborted) return { kind: "cancel" };
           // A DCAR allow delegates: other policy listeners and DSH tool guards retain their decisions.
-          if (decision.kind !== "allow") return decision;
+          if (decision.kind !== "allow") {
+            if (decision.kind === "ask") approvals.prepare(exec, decision);
+            return decision;
+          }
           return await next();
         } finally {
           active.delete(completed);
@@ -255,7 +262,7 @@ export function apply(ctx, input = {}) {
             name: config.commands.name,
             description: "Con's 自动审查：切换 CAutoR、查看统计、历史和配置",
             input: {
-              hint: "on | off | status | stats | history [N] | config [JSON] | reset | clear-cache | check <tool> <JSON>",
+              hint: "on | off | status | stats | history [N] | config [JSON] | reset | clear-cache | clear-approvals | check <tool> <JSON>",
             },
             handler: async ({ agent, rawInput, signal }) => {
               const text = rawInput.trim(),
@@ -340,16 +347,21 @@ export function apply(ctx, input = {}) {
                 }
                 if (cmd === "reset") {
                   engine.audit.reset(session.id);
+                  approvals.clear(session);
                   overrides.delete(session);
                   engine.clearCache();
                   return {
                     kind: "success",
-                    text: "会话配置、统计和审查缓存已重置。",
+                    text: "会话配置、统计、记住的许可和审查缓存已重置。",
                   };
                 }
                 if (cmd === "clear-cache") {
                   engine.clearCache();
                   return { kind: "success", text: "审查缓存已清空。" };
+                }
+                if (cmd === "clear-approvals") {
+                  approvals.clear(session);
+                  return { kind: "success", text: "本会话记住的许可已清空。" };
                 }
                 if (cmd === "check") {
                   const i = rest.indexOf(" ");
@@ -375,7 +387,7 @@ export function apply(ctx, input = {}) {
                 if (cmd === "" || cmd === "status")
                   return {
                     kind: "success",
-                    text: `DCAR ${pkg.version} | 当前权限：${presets.current(session)} | CAutoR 审查：${selected(session) || inherited.has(session) ? "启用" : "未启用"}\n/dcar on · off · stats · history · config · reset · clear-cache · check`,
+                    text: `DCAR ${pkg.version} | 当前权限：${presets.current(session)} | CAutoR 审查：${selected(session) || inherited.has(session) ? "启用" : "未启用"}\n/dcar on · off · stats · history · config · reset · clear-cache · clear-approvals · check`,
                   };
                 return {
                   kind: "error",

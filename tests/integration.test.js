@@ -24,6 +24,9 @@ import * as Plugin from "../src/index.js";
 import { fixture, chunks } from "./helpers.js";
 import { parse } from "yaml";
 import { DORMANT_PRESET } from "../src/preset-defaults.js";
+const approvalPackage = JSON.parse(await readFile(new URL(
+  "../package.json", import.meta.resolve("@deepseek-ai/dsh-user-approval"),
+), "utf8"));
 // The service first appeared in 0.2.1; old-version matrix runs do not load it.
 const WorkingDirectory = ToolFS.inject.includes("workingDirectory")
   ? (await import("@deepseek-ai/dsh-working-directory")).default
@@ -38,6 +41,9 @@ const ToolExecutionPipeline = NativeExecutor
   : undefined;
 const AgentRegistry = PermissionPresets.inject.includes("agents")
   ? (await import("@deepseek-ai/dsh-agent")).default
+  : undefined;
+const UserQuestions = approvalPackage.version === "0.2.2-rc.5"
+  ? (await import("@deepseek-ai/dsh-user-questions")).default
   : undefined;
 class Adapter extends LlmAdapter {
   requests = [];
@@ -63,6 +69,7 @@ async function mounted(t, options = {}) {
   await ctx.plugin(ToolFS);
   ctx.provide("shell", { sandboxMode: "workspace-write" });
   await ctx.plugin(Approval, { policy: "ask" });
+  if (options.withQuestions) await ctx.plugin(UserQuestions);
   await ctx.plugin(Commands);
   const permissionConfig = options.permissionConfig ?? {
     presets: {
@@ -127,7 +134,7 @@ async function mounted(t, options = {}) {
   }
   const agent = await createAgent("integration"), { session } = agent;
   const calls = new WeakMap();
-  async function run(name, args, caller = agent) {
+  async function run(name, args, caller = agent, message = "Edit project files and test the project.") {
     const session = caller.session;
     const n = (calls.get(session) ?? 0) + 1;
     calls.set(session, n);
@@ -141,12 +148,12 @@ async function mounted(t, options = {}) {
       },
       reason: session.requestHeader() ? "change" : "initial",
     });
-    session.append(
+    if (message !== null) session.append(
       "user/message",
       createUserMessage({
         source: { kind: "user", rpcId: `rpc-${n}` },
         content: [
-          { type: "text", text: "Edit project files and test the project." },
+          { type: "text", text: message },
         ],
       }),
       { surfaceOp: "append" },
@@ -185,6 +192,86 @@ async function mounted(t, options = {}) {
   }
   return { ...f, ctx, adapter, plugin, session, agent, createAgent, run, entry, configFile, originalEdit };
 }
+
+test("a compacted native write retains creation evidence even after overwrite and a directory change", { skip: !UserQuestions }, async (t) => {
+  const f = await mounted(t, { config: {
+    rules: { includeTempRoots: false }, review: { maxHistoryChars: 1200 },
+  } });
+  f.ctx.tools.register({
+    name: "remove_probe",
+    description: "Test probe for an exact cleanup target",
+    parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    output: { schema: { type: "string" }, render: (value) => [{ type: "text", text: value }] },
+    async execute() { return "test only"; },
+  });
+  const nested = join(f.cwd, "nested");
+  const created = join(nested, "created.txt");
+  const existing = join(nested, "existing.txt");
+  await mkdir(nested);
+  await writeFile(existing, "already present");
+  f.ctx.permissionPresets.set(f.session, "CAutoR");
+  await f.ctx.workingDirectory.set(f.agent, nested);
+  for (const file of ["created.txt", "existing.txt", "created.txt"]) {
+    assert.equal((await f.run("write", { file_path: file, content: "private contents".repeat(500) })).isError, false);
+  }
+  assert.equal(f.adapter.requests.length, 0);
+  const nodes = [...f.session.surface.nodes];
+  f.session.append("user/message", createUserMessage({
+    source: { kind: "compact-checkpoint" },
+    content: [{ type: "text", text: "Previous work was compacted." }],
+  }), {
+    surfaceOp: { op: "replace", startSeq: nodes[0], endSeq: nodes.at(-1) },
+    sourceEventSeqs: nodes,
+  });
+  await f.ctx.workingDirectory.set(f.agent, f.cwd);
+  assert.equal((await f.run("remove_probe", { path: "nested/created.txt" })).isError, false);
+  const history = JSON.parse(f.adapter.requests[0].messages[0].content[0].text.split("\n\n")[5]);
+  assert.equal(history.some((entry) => entry.kind === "tool-call" && entry.name === "write"), false);
+  assert.equal(history.filter((entry) => entry.role === "human-instruction").length, 4);
+  const facts = history.filter((entry) => entry.kind === "file-outcome");
+  assert.deepEqual(facts.map(({ path, operation, relevant }) => ({ path, operation, relevant })), [
+    { path: existing, operation: "update", relevant: undefined },
+    { path: created, operation: "update", relevant: true },
+  ]);
+  assert.equal(facts[0].createdInSessionAt, undefined);
+  assert.equal(typeof facts[1].createdInSessionAt, "number");
+});
+
+test("structured approvals remember only an exact action and deliver notes for either decision", { skip: !UserQuestions }, async (t) => {
+  const f = await mounted(t, { withQuestions: true });
+  const runs = probe(f.ctx);
+  f.ctx.permissionPresets.set(f.session, "CAutoR");
+  f.adapter.text = '{"risk":"medium","decision":"ask","reason":"请确认本次操作"}';
+  f.agent.inject = (message) => f.session.append("user/message", message, { surfaceOp: "append" });
+  const replies = [
+    ["记住并允许", "只处理当前测试任务。"],
+    ["拒绝", "先等我核对。"],
+    ["允许一次", ""],
+  ];
+  const questions = [];
+  f.ctx.on("user-questions/request", async ({ questions: [question] }) => {
+    questions.push(question);
+    const [label, custom] = replies.shift();
+    return { answers: [{ id: question.id, selected: [label], custom }] };
+  });
+  probe(f.ctx, "other_probe");
+  assert.equal((await f.run("probe", {})).isError, false);
+  assert.equal((await f.run("probe", {}, f.agent, null)).isError, false);
+  assert.equal(questions.length, 1);
+  assert.equal((await f.run("other_probe", {}, f.agent, null)).isError, true);
+  assert.equal((await f.run("probe", {}, f.agent, null)).isError, false);
+  assert.equal(runs(), 3);
+  assert.equal(questions.length, 3);
+  assert.deepEqual(questions[0].options.map(({ label }) => label), ["允许一次", "记住并允许", "拒绝"]);
+  const events = f.session.snapshotEvents();
+  assert.deepEqual(events.filter((event) => event.type === "approval/decided").map((event) => event.data.outcome), [
+    "allowed-once", "rejected", "allowed-once",
+  ]);
+  const notes = events.filter((event) => event.type === "user/message" &&
+    event.data.source.rpcId?.startsWith("dcar-approval:"));
+  assert.deepEqual(notes.map((event) => event.data.content[0].text), ["只处理当前测试任务。", "先等我核对。"]);
+  assert.equal(f.adapter.requests.length, 4);
+});
 function probe(ctx, name = "probe") {
   let runs = 0;
   ctx.tools.register({

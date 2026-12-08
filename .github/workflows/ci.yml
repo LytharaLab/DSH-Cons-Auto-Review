@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         node: ['22', '24']
-        dsh: ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1']
+        dsh: ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.5']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -39,15 +39,20 @@ jobs:
           const p = JSON.parse(readFileSync('package.json', 'utf8'));
           const version = process.env.DSH_TEST_VERSION;
           if (version === p.devDependencies['@deepseek-ai/dsh-tools']) process.exit(0);
-          const newHostServices = new Set(['@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-tool-executor-native']);
+          const rc5Only = new Set(['@deepseek-ai/dsh-error', '@deepseek-ai/dsh-workspace', '@deepseek-ai/dsh-subprocess', '@deepseek-ai/dsh-user-questions']);
+          const rc1Services = new Set(['@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-tool-executor-native']);
+          const legacy = !version.startsWith('0.2.2-');
           const packages = Object.keys(p.devDependencies)
             .filter(name => name.startsWith('@deepseek-ai/dsh-'))
-            .filter(name => !newHostServices.has(name))
-            .filter(name => name !== '@deepseek-ai/dsh-working-directory' || version.startsWith('0.2.1-'))
+            .filter(name => !rc5Only.has(name))
+            .filter(name => !legacy || !rc1Services.has(name))
+            .filter(name => name !== '@deepseek-ai/dsh-working-directory' || version.startsWith('0.2.1-') || !legacy)
             .map(name => `${name}@${version}`);
+          const cordis = legacy
+            ? ['@deepseek-ai/cordis@4.0.4', '@deepseek-ai/cordis-plugin-loader@1.0.5', '@deepseek-ai/schemastery@3.18.4']
+            : [];
           execFileSync('npm', ['install', '--no-save', '--package-lock=false', '--legacy-peer-deps',
-            '@deepseek-ai/cordis@4.0.4', '@deepseek-ai/cordis-plugin-loader@1.0.5', '@deepseek-ai/schemastery@3.18.4',
-            ...packages], { stdio: 'inherit' });
+            ...cordis, ...packages], { stdio: 'inherit' });
           JS
       - run: npm run verify
 
@@ -77,6 +82,9 @@ jobs:
             'icon.svg',
             'src/index.js',
             'src/index.d.ts',
+            'src/client.js',
+            'src/session-evidence.js',
+            'src/approval-choices.js',
             'src/working-directory.js',
             'src/permission-presets.js',
             'locale/zh.json',

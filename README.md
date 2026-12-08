@@ -1,16 +1,16 @@
-# Con's 自动审查 — DCAR 1.2.3
+# Con's 自动审查 — DCAR 1.3.0
 
 [![npm version](https://img.shields.io/npm/v/@lytharalab/dsh-cons-auto-review.svg)](https://www.npmjs.com/package/@lytharalab/dsh-cons-auto-review)
 [![CI](https://github.com/LytharaLab/DSH-Cons-Auto-Review/actions/workflows/ci.yml/badge.svg)](https://github.com/LytharaLab/DSH-Cons-Auto-Review/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **English.** DCAR (`@lytharalab/dsh-cons-auto-review`) adds a **CAutoR** preset to the DeepSeek Harness permission menu. Deterministic rules approve safe workspace operations first. Other operations go to the LLM for review. Install with `dsh plugin --profile desktop add @lytharalab/dsh-cons-auto-review`. Requires Node.js 22.19+ or 24+ and supports DSH `0.1.7-rc.2`, `0.2.0-rc.2`, `0.2.1-rc.2`, `0.2.1-rc.5`, and `0.2.2-rc.1`.
+> **English.** DCAR (`@lytharalab/dsh-cons-auto-review`) adds a **CAutoR** preset to the DeepSeek Harness permission menu. Deterministic rules approve safe workspace operations first. Other operations go to the LLM for review. DCAR 1.3.0 adds DSH `0.2.2-rc.5` support, session file history that survives context compaction, and Desktop/Web approval notes and remembered approvals. Install with `dsh plugin --profile desktop add @lytharalab/dsh-cons-auto-review`. Requires Node.js 22.19+ or 24+.
 
 **`@lytharalab/dsh-cons-auto-review`** 为 DeepSeek Harness 的「权限」菜单添加 **CAutoR** 模式：先用 DSH「工作区内修改」的确定性路径规则自动放行安全操作，仅将无法由程序自动批准的操作交给 LLM Auto Review。第一层只返回 `allow` 或 `escalate`。
 
 ## 安装与启用
 
-通过 npm 安装 [`@lytharalab/dsh-cons-auto-review`](https://www.npmjs.com/package/@lytharalab/dsh-cons-auto-review)。要求 Node.js 22.19+ 或 24+，兼容并测试 DSH **0.1.7-rc.2**、**0.2.0-rc.2**、**0.2.1-rc.2**、**0.2.1-rc.5** 和 **0.2.2-rc.1**。
+通过 npm 安装 [`@lytharalab/dsh-cons-auto-review`](https://www.npmjs.com/package/@lytharalab/dsh-cons-auto-review)。要求 Node.js 22.19+ 或 24+，支持 DSH **0.1.7-rc.2**、**0.2.0-rc.2**、**0.2.1-rc.2**、**0.2.1-rc.5**、**0.2.2-rc.1** 和 **0.2.2-rc.5**。
 
 ```powershell
 dsh plugin --profile desktop add @lytharalab/dsh-cons-auto-review
@@ -20,7 +20,7 @@ Web 使用 `--profile web`。也可以离线安装解压的项目目录或仓库
 
 ```powershell
 dsh plugin --profile desktop add "L:\Projects\DSH-Cons-Auto-Review"
-dsh plugin --profile desktop add "L:\Projects\DSH-Cons-Auto-Review\lytharalab-dsh-cons-auto-review-1.2.3.tgz"
+dsh plugin --profile desktop add "L:\Projects\DSH-Cons-Auto-Review\lytharalab-dsh-cons-auto-review-1.3.0.tgz"
 ```
 
 **从旧包名升级：**包在首次公开发布时由 `dsh-cons-auto-review` 改名为 `@lytharalab/dsh-cons-auto-review`。关闭 Desktop，先移除旧包再装新包，然后重新打开：
@@ -52,7 +52,7 @@ profile 配置里若残留 `name: dsh-cons-auto-review` 的插件行或覆盖片
 - Shell 快速检查：支持一组明确的只读命令及 `mkdir` / `touch`；未知命令、脚本、管道、重定向、变量展开、通配符和复合命令升级审查。`npm run`、Python、Node 和 Git 默认升级，因为脱离沙箱后它们可以产生工作区外的效果。
 - 可配置工具分类、强制审查工具、显式信任工具、自定义路径字段，以及严格匹配完整 argv 的信任命令。
 - LLM 默认使用当前 Agent 的 provider / model；可指定单独的审查模型、推理档位、输出额度、温度、策略补充、并发上限、超时与重试。
-- 长会话上下文预算：历史与项目指令各自裁剪并留下显式的 `omitted-context` 说明，**待执行动作永不裁剪**；避免会话变长后每个操作都退回人工授权。
+- 会话压缩后，审查仍可读取原始用户指令及本会话的文件操作结果。预算优先保留与当前目标相关的证据，待执行动作完整保留。
 - 修复 `reviewer ended with max-tokens`：默认预算 8192，截断后最多扩容两次到 32768；只接受完整 JSON 和正常结束，不批准截断输出。
 - 审批问题始终使用中文，包含模型的具体确认问题和本次操作。英文说明按需翻译且保持原决策；翻译失败时显示中文人工核对提示。界面设为英文时也询问中文。
 - 优先选择模型明确支持的 `low` 推理档位；显式配置的档位优先。全部尝试共用总超时，默认 120 秒。
@@ -61,10 +61,17 @@ profile 配置里若残留 `name: dsh-cons-auto-review` 的插件行或覆盖片
 - 子 Agent 默认继承 DCAR，创建时固定继承状态；父 Agent 后续切换模式不会解除已经委派的子 Agent 的审查。
 - 会话统计、规则命中率、程序避免的审查请求数、有限历史、可选 JSONL 日志及轮转；默认不记录工具参数正文。
 - 可选审查缓存，默认关闭；缓存键绑定实际送给审查模型的文本、会话、模型路由与策略，只缓存批准结果。
-- 长会话上下文预算：历史与项目指令各自裁剪并留下显式的 `omitted-context` 说明，**待执行动作永不裁剪**；避免会话变长后每个操作都退回人工授权。
 - 动态权限策略：审查入口激活后才提供 CAutoR 审查；停用时取消等待中的审查并回退已加载会话。已保存的默认设置保留只读守护项。直接复用 Desktop 已有权限服务，无需替换 `permission` 配置行。
 
 CAutoR 的执行策略是 `danger-full-access`。它复用原模式的路径审查逻辑，并以程序检查及 LLM 作为授权入口；不使用原执行沙箱隔离进程。
+
+## 1.3.0 · 审批与会话文件历史
+
+在 DSH 0.2.2-rc.5 的 Desktop 和 Web 中，DCAR 审批面板左下角可填写「给 DSH 留言」。点击「允许一次」「记住并允许」或「拒绝」即可把留言交给当前 Agent。
+
+「记住并允许」适用于本会话内相同工具、完整参数和工作目录。后续操作仍经过模型审查，模型再次询问时才沿用许可。收到新的用户指令、切换目录或权限模式、重载插件后需重新确认。用 `/dcar clear-approvals` 可撤销本会话已记住的许可。旧版 DSH 或缺少结构化询问的环境沿用宿主审批。
+
+DCAR 从会话日志提取已执行的工具结果，区分新建、覆写和删除。文件正文不加入这些历史摘要。Shell 脚本的文件归属取决于日志能提供的证据。
 
 ## 1.2.3 · DSH 0.2.2-rc.1 适配
 
@@ -123,7 +130,8 @@ review:
 | `/dcar config {"review":{"timeoutMs":30000}}` | 修改本会话审查设置 |
 | `/dcar check write {"file_path":"src/a.js","content":"x"}` | 只检查程序规则，不执行工具、不调用模型 |
 | `/dcar clear-cache` | 清空审查缓存 |
-| `/dcar reset` | 重置本会话配置、统计及缓存 |
+| `/dcar clear-approvals` | 撤销本会话记住的许可 |
+| `/dcar reset` | 重置本会话配置、统计、记住的许可及缓存 |
 
 会话配置覆盖只影响当前进程中的该会话，重启后恢复 profile 配置。命令名、子 Agent 继承及卸载回退模式属于加载时设置，请在 profile 配置中修改并重启。
 

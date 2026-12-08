@@ -25,6 +25,7 @@ export class ReviewEngine {
     this.config = config;
     this.snapshot = options.snapshot ?? snapshotAutoReview;
     this.read = options.read ?? readDecision;
+    this.approvals = options.approvals;
   }
   clearCache() {
     this.cache.clear();
@@ -225,7 +226,22 @@ export class ReviewEngine {
                 ? "ask"
                 : "deny"
               : c.review.onDeny;
+          const canRepeat = decision.decision === "ask" && behavior === "ask" &&
+            this.approvals !== undefined &&
+            this.ctx.approval.overrideOf(exec.agent.session) !== "never" &&
+            budgeted.omitted.instructionEntries === 0 &&
+            budgeted.omitted.authorityEntries === 0;
+          const repeat = canRepeat ? {
+            latestHuman: snapshot.latestHuman,
+            scope: hash({
+              action: snapshot.action, cwd, policy: options.system,
+              permission: snapshot.latestPermission, constraints: snapshot.projectInstructions,
+            }),
+          } : undefined;
+          const remembered = repeat !== undefined &&
+            this.approvals.hasGrant(exec.agent.session, repeat);
           if (
+            !remembered &&
             decision.decision !== "allow" &&
             behavior === "ask" &&
             this.ctx.approval.overrideOf(exec.agent.session) !== "never"
@@ -241,7 +257,7 @@ export class ReviewEngine {
                 trace,
               ));
           result =
-            decision.decision === "allow"
+            decision.decision === "allow" || remembered
               ? { kind: "allow" }
               : this.nonAllow(
                   exec,
@@ -251,6 +267,12 @@ export class ReviewEngine {
                   c,
                   displayReason,
                 );
+          if (remembered) {
+            code = "HUMAN_REPEAT_GRANT";
+            reason = "User remembered this exact action in this session";
+          } else if (repeat !== undefined && result.kind === "ask") {
+            result.repeat = repeat;
+          }
         } finally {
           clearTimeout(timeout);
           release?.();
