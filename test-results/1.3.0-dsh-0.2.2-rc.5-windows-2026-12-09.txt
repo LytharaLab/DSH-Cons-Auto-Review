@@ -1,0 +1,29 @@
+DCAR 1.3.0 / DSH 0.2.2-rc.5 / Windows / 2026-12-09 (UTC+08:00)
+Release commit: 6bfbc88c9aef101bb27db261cdea6bb56d4d4596
+
+npm run verify: 124 passed, 0 failed, 0 skipped.
+The integration tests exercised the host's native file tools and approval
+and user-question services. The compaction regression retained an original
+creation through an overwrite, while an overwritten pre-existing file had
+no creation evidence. Relative target paths matched across a directory change.
+The approval regression verified delivery of both approval and rejection notes.
+
+The release tarball installed into a temporary Web profile using the desktop
+installation's DSH 0.2.2-rc.5 runtime. Pack inspection found the host and
+browser modules among the 36 packaged files. The Web boot graph loaded DCAR.
+
+Edge ran the shipped Web UI against a local fixture adapter. The CAutoR
+prompt showed Allow once, Remember and allow, and Reject in Chinese, with
+the note input to their left. The fixture submitted Remember and allow plus
+a note, then executed the same call without another prompt. A changed
+argument prompted again. The browser submitted Reject plus a note, and the
+execution record contained only the two approved calls.
+
+The test used a temporary profile, a local model fixture, and a tool with no
+external effects. Remote model providers and the Desktop window were outside
+this smoke test.
+
+GitHub compatibility and package check:
+https://github.com/LytharaLab/DSH-Cons-Auto-Review/actions/runs/48170489522
+GitHub release workflow:
+https://github.com/LytharaLab/DSH-Cons-Auto-Review/actions/runs/48171138076
