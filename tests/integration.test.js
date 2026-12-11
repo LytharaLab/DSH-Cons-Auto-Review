@@ -42,9 +42,7 @@ const ToolExecutionPipeline = NativeExecutor
 const AgentRegistry = PermissionPresets.inject.includes("agents")
   ? (await import("@deepseek-ai/dsh-agent")).default
   : undefined;
-const UserQuestions = approvalPackage.version === "0.2.2-rc.5"
-  ? (await import("@deepseek-ai/dsh-user-questions")).default
-  : undefined;
+const currentHost = approvalPackage.version === "0.2.2-rc.5";
 class Adapter extends LlmAdapter {
   requests = [];
   text = '{"risk":"low","decision":"allow"}';
@@ -69,7 +67,22 @@ async function mounted(t, options = {}) {
   await ctx.plugin(ToolFS);
   ctx.provide("shell", { sandboxMode: "workspace-write" });
   await ctx.plugin(Approval, { policy: "ask" });
-  if (options.withQuestions) await ctx.plugin(UserQuestions);
+  let feedback;
+  if (options.withApprovalFeedback) {
+    ctx.provide("connection", { fetch: { register(route) {
+      assert.equal(route.path, "/api/dcar/approval-feedback");
+      feedback = async (payload, signal) => {
+        const response = await route.fetch(new Request("http://localhost" + route.path, {
+          method: "POST", signal,
+          body: JSON.stringify({
+            type: "client-request", rpcId: "fixture", method: "dcar/approval-feedback", payload,
+          }),
+        }));
+        return (await response.json()).result;
+      };
+      return () => { feedback = undefined; };
+    } } });
+  }
   await ctx.plugin(Commands);
   const permissionConfig = options.permissionConfig ?? {
     presets: {
@@ -190,10 +203,10 @@ async function mounted(t, options = {}) {
     session.append("step/end", { turn: 1, step: n });
     return result;
   }
-  return { ...f, ctx, adapter, plugin, session, agent, createAgent, run, entry, configFile, originalEdit };
+  return { ...f, ctx, adapter, plugin, session, agent, createAgent, run, entry, configFile, originalEdit, feedback };
 }
 
-test("a compacted native write retains creation evidence even after overwrite and a directory change", { skip: !UserQuestions }, async (t) => {
+test("a compacted native write retains creation evidence even after overwrite and a directory change", { skip: !currentHost }, async (t) => {
   const f = await mounted(t, { config: {
     rules: { includeTempRoots: false }, review: { maxHistoryChars: 1200 },
   } });
@@ -237,32 +250,36 @@ test("a compacted native write retains creation evidence even after overwrite an
   assert.equal(typeof facts[1].createdInSessionAt, "number");
 });
 
-test("structured approvals remember only an exact action and deliver notes for either decision", { skip: !UserQuestions }, async (t) => {
-  const f = await mounted(t, { withQuestions: true });
+test("native approvals remember only an exact action and deliver notes for either decision", { skip: !currentHost }, async (t) => {
+  const f = await mounted(t, { withApprovalFeedback: true });
   const runs = probe(f.ctx);
   f.ctx.permissionPresets.set(f.session, "CAutoR");
   f.adapter.text = '{"risk":"medium","decision":"ask","reason":"请确认本次操作"}';
   f.agent.inject = (message) => f.session.append("user/message", message, { surfaceOp: "append" });
   const replies = [
-    ["记住并允许", "只处理当前测试任务。"],
-    ["拒绝", "先等我核对。"],
-    ["允许一次", ""],
+    { outcome: "allowed-once", remember: true, note: "只处理当前测试任务。" },
+    { outcome: "rejected", remember: false, note: "先等我核对。" },
+    { outcome: "allowed-once", remember: false, note: "" },
   ];
-  const questions = [];
-  f.ctx.on("user-questions/request", async ({ questions: [question] }) => {
-    questions.push(question);
-    const [label, custom] = replies.shift();
-    return { answers: [{ id: question.id, selected: [label], custom }] };
+  const requests = [];
+  f.ctx.on("approval/request", async (request) => {
+    const key = request.displayReason["x-dcar-approval"];
+    assert.match(key, /^[a-f0-9-]+:repeat$/);
+    requests.push(key);
+    const reply = replies.shift();
+    const payload = { key, ...reply };
+    assert.equal((await f.feedback({ ...payload, key: "unmatched" }, request.signal)).ok, false);
+    assert.equal((await f.feedback(payload, request.signal)).ok, true);
+    return reply.outcome;
   });
   probe(f.ctx, "other_probe");
   assert.equal((await f.run("probe", {})).isError, false);
   assert.equal((await f.run("probe", {}, f.agent, null)).isError, false);
-  assert.equal(questions.length, 1);
+  assert.equal(requests.length, 1);
   assert.equal((await f.run("other_probe", {}, f.agent, null)).isError, true);
   assert.equal((await f.run("probe", {}, f.agent, null)).isError, false);
   assert.equal(runs(), 3);
-  assert.equal(questions.length, 3);
-  assert.deepEqual(questions[0].options.map(({ label }) => label), ["允许一次", "记住并允许", "拒绝"]);
+  assert.equal(new Set(requests).size, 3);
   const events = f.session.snapshotEvents();
   assert.deepEqual(events.filter((event) => event.type === "approval/decided").map((event) => event.data.outcome), [
     "allowed-once", "rejected", "allowed-once",
@@ -271,6 +288,28 @@ test("structured approvals remember only an exact action and deliver notes for e
     event.data.source.rpcId?.startsWith("dcar-approval:"));
   assert.deepEqual(notes.map((event) => event.data.content[0].text), ["只处理当前测试任务。", "先等我核对。"]);
   assert.equal(f.adapter.requests.length, 4);
+});
+test("staged feedback cannot settle a native approval or create a grant after rejection", { skip: !currentHost }, async (t) => {
+  const f = await mounted(t, { withApprovalFeedback: true });
+  const runs = probe(f.ctx);
+  f.ctx.permissionPresets.set(f.session, "CAutoR");
+  f.adapter.text = '{"risk":"medium","decision":"ask","reason":"请确认本次操作"}';
+  f.agent.inject = () => assert.fail("feedback paired with the wrong outcome must be ignored");
+  const stagedKeys = [];
+  f.ctx.on("approval/request", async (request) => {
+    const key = request.displayReason["x-dcar-approval"];
+    stagedKeys.push(key);
+    const staged = await f.feedback({
+      key, outcome: "allowed-once", remember: true, note: "这次模拟的实际决定是拒绝。",
+    }, request.signal);
+    assert.equal(staged.ok, true);
+    assert.equal(runs(), 0);
+    return "rejected";
+  });
+  assert.equal((await f.run("probe", {})).isError, true);
+  assert.equal((await f.run("probe", {}, f.agent, null)).isError, true);
+  assert.equal(new Set(stagedKeys).size, 2);
+  assert.equal(runs(), 0);
 });
 function probe(ctx, name = "probe") {
   let runs = 0;

@@ -1,0 +1,26 @@
+DCAR 1.3.1 / DSH 0.2.2-rc.5 / Windows / 2026-12-11 (UTC+08:00)
+
+npm run verify: 125 passed, 0 failed, 0 skipped.
+
+Edge ran the shipped DSH Web UI in an isolated profile with a local model
+fixture. The workspace-write request and the CAutoR requests used DSH's
+original approval/request event and approval: card identities. CAutoR added
+the note input and repeat button to those existing cards.
+
+Measured native and DCAR approval card geometry in CSS pixels:
+
+  Viewport width   Native x / width   DCAR x / width
+  1640             520.3 / 872.4      520.3 / 872.4
+   760              35.5 / 682.0       35.5 / 682.0
+   480              31.0 / 411.0       31.0 / 411.0
+
+The root, card, body, footer and both original button classes matched at each width.
+The note input appeared within the footer, to the left of the native actions
+at desktop width. Enter while the input was focused left the request open.
+Remember and allow admitted the exact repeat. Changed arguments prompted again.
+Submitting Reject with a note kept the third call from executing. The native
+Allow once also accepted a note. The browser submitted all three notes through
+the authenticated API. The host integration tests verified note delivery only
+after the matching native decision and kept staged feedback from granting access.
+
+The test used a temporary profile and local model fixture.

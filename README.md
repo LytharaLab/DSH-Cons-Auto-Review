@@ -1,4 +1,4 @@
-# Con's 自动审查 — DCAR 1.3.0
+# Con's 自动审查 — DCAR 1.3.1
 
 [![npm version](https://img.shields.io/npm/v/@lytharalab/dsh-cons-auto-review.svg)](https://www.npmjs.com/package/@lytharalab/dsh-cons-auto-review)
 [![CI](https://github.com/LytharaLab/DSH-Cons-Auto-Review/actions/workflows/ci.yml/badge.svg)](https://github.com/LytharaLab/DSH-Cons-Auto-Review/actions/workflows/ci.yml)
@@ -20,7 +20,7 @@ Web 使用 `--profile web`。也可以离线安装解压的项目目录或仓库
 
 ```powershell
 dsh plugin --profile desktop add "L:\Projects\DSH-Cons-Auto-Review"
-dsh plugin --profile desktop add "L:\Projects\DSH-Cons-Auto-Review\lytharalab-dsh-cons-auto-review-1.3.0.tgz"
+dsh plugin --profile desktop add "L:\Projects\DSH-Cons-Auto-Review\lytharalab-dsh-cons-auto-review-1.3.1.tgz"
 ```
 
 **从旧包名升级：**包在首次公开发布时由 `dsh-cons-auto-review` 改名为 `@lytharalab/dsh-cons-auto-review`。关闭 Desktop，先移除旧包再装新包，然后重新打开：
@@ -65,11 +65,11 @@ profile 配置里若残留 `name: dsh-cons-auto-review` 的插件行或覆盖片
 
 CAutoR 的执行策略是 `danger-full-access`。它复用原模式的路径审查逻辑，并以程序检查及 LLM 作为授权入口；不使用原执行沙箱隔离进程。
 
-## 1.3.0 · 审批与会话文件历史
+## 审批与会话文件历史
 
-在 DSH 0.2.2-rc.5 的 Desktop 和 Web 中，DCAR 审批面板左下角可填写「给 DSH 留言」。点击「允许一次」「记住并允许」或「拒绝」即可把留言交给当前 Agent。
+在 DSH 0.2.2-rc.5 的 Desktop 和 Web 中，DSH 照常显示和处理原生审批。DCAR 在卡片操作栏增加「给 DSH 留言」和「记住并允许」。原生「允许一次」和「拒绝」也会将填写的留言交给当前 Agent。
 
-「记住并允许」适用于本会话内相同工具、完整参数和工作目录。后续操作仍经过模型审查，模型再次询问时才沿用许可。收到新的用户指令、切换目录或权限模式、重载插件后需重新确认。用 `/dcar clear-approvals` 可撤销本会话已记住的许可。旧版 DSH 或缺少结构化询问的环境沿用宿主审批。
+「记住并允许」适用于本会话内相同工具、完整参数和工作目录。后续操作仍经过模型审查，模型再次询问时才沿用许可。收到新的用户指令、切换目录或权限模式、重载插件后需重新确认。用 `/dcar clear-approvals` 可撤销本会话已记住的许可。缺少客户端扩展的环境仍可使用宿主原生审批。
 
 DCAR 从会话日志提取已执行的工具结果，区分新建、覆写和删除。文件正文不加入这些历史摘要。Shell 脚本的文件归属取决于日志能提供的证据。
 

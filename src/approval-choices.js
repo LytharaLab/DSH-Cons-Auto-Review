@@ -1,17 +1,16 @@
-/** Enrich DCAR's native approvals using DSH's structured question answerer. */
+/** Supplemental feedback for DSH's own approval requests and outcomes. */
 import { randomUUID } from "node:crypto";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { hash } from "./audit.js";
 
-const QUESTION = "dcar.approval.v1";
-const ONCE = "允许一次";
-const REMEMBER = "记住并允许";
-const REJECT = "拒绝";
+const feedbackMethod = "dcar/approval-feedback";
+const metadataKey = "x-dcar-approval";
 const MAX_GRANTS = 64;
 
 export class ApprovalChoices {
-  pending = new WeakMap();
+  pending = new Map();
   grants = new WeakMap();
+  connected = false;
 
   constructor(ctx, signal) {
     this.ctx = ctx;
@@ -26,59 +25,84 @@ export class ApprovalChoices {
     this.grants.delete(session);
   }
 
+  connect(routes) {
+    if (typeof routes?.register !== "function") return;
+    // Connection admits only authenticated owner peers to exact API routes.
+    const dispose = routes.register({
+      path: "/api/" + feedbackMethod,
+      methods: ["POST"],
+      requestBody: "buffered",
+      fetch: async (request) => {
+        let envelope;
+        try {
+          envelope = await request.json();
+        } catch {
+          return new Response(null, { status: 400 });
+        }
+        if (envelope?.type !== "client-request" || envelope.method !== feedbackMethod ||
+            typeof envelope.rpcId !== "string") return new Response(null, { status: 400 });
+        const result = !request.signal.aborted && this.stage(envelope.payload)
+          ? { ok: true, value: true }
+          : { ok: false, error: { code: "dcar/feedback-unavailable", message: "审批留言未送达。", details: {} } };
+        return Response.json({ type: "server-response", rpcId: envelope.rpcId, result });
+      },
+    });
+    this.connected = true;
+    return () => {
+      this.connected = false;
+      return dispose();
+    };
+  }
+
   prepare(exec, decision) {
-    if (!this.ctx.get("userQuestions")) return;
-    const { session } = exec.agent;
-    const calls = this.pending.get(session) ?? new Map();
+    if (!this.connected) return;
     const signal = AbortSignal.any([exec.signal, this.signal]);
     if (signal.aborted) return;
-    const entry = { decision, name: exec.name, signal, remove };
-    function remove() {
-      if (calls.get(exec.callId) === entry) calls.delete(exec.callId);
+    const key = randomUUID() + (decision.repeat ? ":repeat" : ":once");
+    const remove = () => {
+      this.pending.delete(key);
       signal.removeEventListener("abort", remove);
-    }
-    calls.get(exec.callId)?.remove();
-    calls.set(exec.callId, entry);
-    this.pending.set(session, calls);
+    };
+    this.pending.set(key, { exec, decision, signal, remove, requested: false });
+    decision.displayReason = { ...decision.displayReason, [metadataKey]: key };
     signal.addEventListener("abort", remove, { once: true });
+  }
+
+  stage(payload) {
+    const entry = this.pending.get(payload?.key);
+    if (!entry?.requested || entry.signal.aborted ||
+        (payload.outcome !== "allowed-once" && payload.outcome !== "rejected") ||
+        typeof payload.note !== "string" || payload.note.length > 2000 ||
+        typeof payload.remember !== "boolean" ||
+        (payload.remember && (!entry.decision.repeat || payload.outcome !== "allowed-once"))) {
+      return false;
+    }
+    entry.feedback = { outcome: payload.outcome, note: payload.note.trim(), remember: payload.remember };
+    return true;
   }
 
   async answer(request, next) {
     const { agent, callId, reason, toolName } = request;
     const session = agent.session;
-    const entry = this.pending.get(session)?.get(callId);
-    if (!entry || entry.decision.reason !== reason || entry.name !== toolName) return next();
-    entry.remove();
-    const service = this.ctx.get("userQuestions");
-    if (!service) return next();
-    const signal = request.signal
-      ? AbortSignal.any([entry.signal, request.signal])
-      : entry.signal;
-    const repeat = entry.decision.repeat;
-    const options = [{ label: ONCE }, { label: REJECT }];
-    if (repeat !== undefined) options.splice(1, 0, {
-      label: REMEMBER,
-      description: "本会话内相同工具、参数和目录再次需要确认时沿用。收到新指令后重新询问。",
-    });
-    let answer;
+    const entry = this.pending.get(request.displayReason?.[metadataKey]);
+    if (!entry || entry.exec.agent !== agent || entry.exec.callId !== callId ||
+        entry.exec.name !== toolName || entry.decision.reason !== reason) return next();
+    entry.requested = true;
     try {
-      answer = await service.ask({
-        agent, signal,
-        questions: [{ id: QUESTION, question: reason, multiSelect: true, options }],
-      });
-    } catch (error) {
-      if (signal.aborted) return "cancelled";
-      if (error.code === "NO_PROVIDER" || error.code === "CALLER_NOT_LIVE") return next();
-      return "unavailable";
+      const outcome = await next();
+      if (entry.signal.aborted || request.signal?.aborted) return "cancelled";
+      if (this.ctx.approval.overrideOf(session) === "never") return "rejected";
+      if (entry.feedback?.outcome === outcome) {
+        this.recordFeedback(agent, entry.decision.repeat, entry.feedback);
+      }
+      return outcome;
+    } finally {
+      entry.remove();
     }
-    if (signal.aborted) return "cancelled";
-    if (this.ctx.approval.overrideOf(session) === "never") return "rejected";
-    const choice = answer?.answers?.[0];
-    if (answer?.answers?.length !== 1 || choice?.id !== QUESTION ||
-        !Array.isArray(choice.selected) || choice.selected.length !== 1) return "rejected";
-    const [selected] = choice.selected;
-    if (!options.some(({ label }) => label === selected)) return "rejected";
-    const note = typeof choice.custom === "string" ? choice.custom.trim().slice(0, 2000) : "";
+  }
+
+  recordFeedback(agent, repeat, { note, remember }) {
+    const { session } = agent;
     let latestHuman = repeat?.latestHuman;
     if (note) {
       latestHuman = "dcar-approval:" + randomUUID();
@@ -89,12 +113,11 @@ export class ApprovalChoices {
       // The note may change the task or withdraw a previous permission.
       this.clear(session);
     }
-    if (selected === REMEMBER) {
+    if (remember) {
       const grants = this.grants.get(session) ?? new Set();
       grants.add(hash({ ...repeat, latestHuman }));
       if (grants.size > MAX_GRANTS) grants.delete(grants.values().next().value);
       this.grants.set(session, grants);
     }
-    return selected === REJECT ? "rejected" : "allowed-once";
   }
 }

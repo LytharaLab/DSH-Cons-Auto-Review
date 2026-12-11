@@ -151,6 +151,7 @@ export function apply(ctx, input = {}) {
   }
   ctx.effect(function* () {
     yield attachPermissionAdapter(presets);
+    ctx.inject(["connection"], (scope) => approvals.connect(scope.connection.fetch));
     yield ctx.on("approval/request", (request, next) => approvals.answer(request, next), { prepend: true });
     for (const session of ctx.sessions.list()) markInherited(session);
     yield stopSessionCreated = ctx.on(

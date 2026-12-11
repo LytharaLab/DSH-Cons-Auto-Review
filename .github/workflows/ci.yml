@@ -39,7 +39,7 @@ jobs:
           const p = JSON.parse(readFileSync('package.json', 'utf8'));
           const version = process.env.DSH_TEST_VERSION;
           if (version === p.devDependencies['@deepseek-ai/dsh-tools']) process.exit(0);
-          const rc5Only = new Set(['@deepseek-ai/dsh-error', '@deepseek-ai/dsh-workspace', '@deepseek-ai/dsh-subprocess', '@deepseek-ai/dsh-user-questions']);
+          const rc5Only = new Set(['@deepseek-ai/dsh-error', '@deepseek-ai/dsh-workspace', '@deepseek-ai/dsh-subprocess']);
           const rc1Services = new Set(['@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-tool-executor-native']);
           const legacy = !version.startsWith('0.2.2-');
           const packages = Object.keys(p.devDependencies)

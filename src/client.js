@@ -1,86 +1,159 @@
-/* DSH Web/Desktop lazy client module. React is provided by the host. */
+/* Extend an existing DSH approval card in its original composer slot. */
 window.__ModuleLoader__.load({
   id: "@lytharalab/dsh-cons-auto-review",
   factory(require) {
-    const { createElement: h, useState } = require("react");
-    const questionId = "dcar.approval.v1";
+    const { createElement: h } = require("react");
+    const { createRoot } = require("react-dom/client");
+    const { createPortal } = require("react-dom");
+    const { Button, Input } = require("@deepseek-ai/dsh-client-ui-primitives");
+    const metadataKey = "x-dcar-approval";
 
-    function ApprovalForm({ pending }) {
-      const question = pending.questions[0];
-      const [note, setNote] = useState("");
-      const [sending, setSending] = useState(false);
-      const [error, setError] = useState(false);
-      const scope = question.options.find(({ description }) => description)?.description;
-      async function submit(label) {
-        setSending(true);
-        setError(false);
-        try {
-          const custom = note.trim();
-          await pending.answer({
-            answers: [{ id: questionId, selected: [label], ...(custom ? { custom } : {}) }],
-          });
-        } catch {
-          setSending(false);
-          setError(true);
+    function addControls(card, pending, rpc) {
+      const actions = card.querySelector("[data-approval-scroll]")?.nextElementSibling;
+      const buttons = actions?.querySelectorAll(":scope > button");
+      if (buttons?.length !== 2) return;
+      const [, allow] = buttons;
+      const key = pending.displayReason[metadataKey];
+      const note = { current: null };
+      const noteSeat = document.createElement("div");
+      noteSeat.dataset.dcarApprovalNote = "";
+      Object.assign(noteSeat.style, {
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr)",
+        flex: "1 1 11rem",
+        minWidth: "0",
+        maxWidth: "18rem",
+        marginInlineEnd: "auto",
+      });
+      const { flexWrap } = actions.style;
+      actions.style.flexWrap = "wrap";
+      actions.prepend(noteSeat);
+      const error = document.createElement("span");
+      error.setAttribute("role", "alert");
+      error.hidden = true;
+      const rememberSeat = key.endsWith(":repeat") ? document.createElement("div") : null;
+      let rememberClick = false;
+      let feedbackAttempted = false;
+      const originalAnswer = pending.answer;
+      const ownAnswer = Object.getOwnPropertyDescriptor(pending, "answer");
+      async function answer(outcome) {
+        const text = note.current?.value.trim() ?? "";
+        if (text || rememberClick || feedbackAttempted) {
+          feedbackAttempted = true;
+          error.hidden = true;
+          try {
+            const result = await rpc.call("/api", "dcar/approval-feedback", {
+              key, outcome, note: text, remember: rememberClick,
+            }, AbortSignal.timeout(4000));
+            if (!result.ok) throw new Error(result.error.message);
+          } catch (failure) {
+            error.textContent = "留言或记住的许可未提交，请重试。";
+            error.hidden = false;
+            throw failure;
+          }
         }
+        return originalAnswer.call(pending, outcome);
       }
-      return h("section", {
-        "aria-label": "DCAR 工具审批",
-        style: {
-          padding: "12px", borderRadius: "12px",
-          border: "1px solid var(--dsw-alias-border-default, #778091)",
-          background: "var(--dsw-alias-bg-base, Canvas)", color: "inherit",
-        },
-      },
-      h("div", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "32vh", overflow: "auto" } }, question.question),
-      scope && h("div", { style: { marginTop: "6px", fontSize: "0.85em" } }, scope),
-      h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "end", gap: "8px", marginTop: "10px" } },
-        h("textarea", {
+      // Send feedback before the original buttons settle the native request.
+      pending.answer = answer;
+      if (rememberSeat) actions.append(rememberSeat);
+      const controls = createRoot(noteSeat);
+      controls.render([
+        h(Input, {
+          key: "note",
+          ref: note,
           "aria-label": "给 DSH 留言",
           placeholder: "给 DSH 留言（可选）",
           maxLength: 2000,
-          rows: 2,
-          disabled: sending,
-          value: note,
-          onChange: (event) => setNote(event.target.value),
-          style: {
-            flex: "1 1 180px", minWidth: 0, resize: "vertical", color: "inherit",
-            background: "transparent", border: "1px solid var(--dsw-alias-border-default, #778091)",
-            borderRadius: "6px", padding: "6px 8px", font: "inherit",
-          },
         }),
-        ...question.options.toReversed().map(({ label }) => h("button", {
-          key: label,
-          type: "button",
-          disabled: sending,
-          onClick: () => submit(label),
-          style: {
-            font: "inherit", padding: "6px 10px", cursor: sending ? "wait" : "pointer", borderRadius: "6px",
-            color: label === "允许一次" ? "#fff" : "inherit",
-            background: label === "允许一次" ? "var(--dsw-alias-text-link, #365bc4)" : "transparent",
-            border: "1px solid var(--dsw-alias-border-default, #778091)",
+        rememberSeat && createPortal(h(Button, {
+          variant: "outline",
+          title: "仅用于本会话内相同工具、完整参数和工作目录",
+          onClick() {
+            if (allow.disabled || !pending.answerable) return;
+            rememberClick = true;
+            try {
+              allow.click();
+            } finally {
+              rememberClick = false;
+            }
           },
-        }, label)),
-      ),
-      error && h("div", { role: "alert", style: { marginTop: "6px" } }, "提交失败，请重试。"));
+        }, "记住并允许"), rememberSeat, "remember"),
+      ]);
+      noteSeat.after(error);
+
+      return () => {
+        if (pending.answer === answer) {
+          if (ownAnswer) Object.defineProperty(pending, "answer", ownAnswer);
+          else delete pending.answer;
+        }
+        controls.unmount();
+        noteSeat.remove();
+        rememberSeat?.remove();
+        error.remove();
+        actions.style.flexWrap = flexWrap;
+      };
     }
 
-    function ApprovalPanel({ matched }) {
-      return h(ApprovalForm, { key: matched.key, pending: matched });
+    function observeApprovals(ctx) {
+      const status = ctx.uiSession.sessionStatus;
+      const mounted = new Map();
+      let active = true;
+      let scheduled = false;
+      const observer = new MutationObserver(schedule);
+
+      function schedule() {
+        if (!active || scheduled) return;
+        scheduled = true;
+        queueMicrotask(() => {
+          scheduled = false;
+          if (active) reconcile();
+        });
+      }
+
+      function reconcile() {
+        const approvals = new Map();
+        for (const { pendingInteraction: pending } of status.getSnapshot().values()) {
+          if (pending?.kind === "approval" &&
+              typeof pending.displayReason?.[metadataKey] === "string") {
+            approvals.set(pending.key, pending);
+          }
+        }
+        for (const [key, { card, dispose }] of mounted) {
+          if (!approvals.has(key) || !card.isConnected) {
+            dispose();
+            mounted.delete(key);
+          }
+        }
+        if (approvals.size === 0) {
+          observer.disconnect();
+          return;
+        }
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+        for (const [key, pending] of approvals) {
+          if (mounted.has(key)) continue;
+          const card = document.querySelector('[data-approval-key="' + CSS.escape(key) + '"]');
+          const dispose = card && addControls(card, pending, ctx.connection.rpc);
+          if (dispose) mounted.set(key, { card, dispose });
+        }
+      }
+
+      const unsubscribe = status.subscribe(schedule);
+      schedule();
+      return () => {
+        active = false;
+        unsubscribe();
+        observer.disconnect();
+        for (const { dispose } of mounted.values()) dispose();
+      };
     }
 
     return {
-      inject: ["slots"],
+      inject: ["uiSession", "connection"],
       apply(ctx) {
-        ctx.slots.inject("conversation.composer", () => ctx.slots.register({
-          name: "conversation.composer",
-          priority: -1,
-          select: ({ pendingInteraction }) =>
-            pendingInteraction?.kind === "question" &&
-            pendingInteraction.questions?.length === 1 &&
-            pendingInteraction.questions[0].id === questionId
-              ? pendingInteraction : null,
-        }, ApprovalPanel));
+        if (ctx.uiSession.sessionStatus && typeof ctx.connection.rpc?.call === "function") {
+          ctx.effect(() => observeApprovals(ctx));
+        }
       },
     };
   },

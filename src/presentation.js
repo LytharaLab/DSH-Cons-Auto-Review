@@ -54,5 +54,5 @@ export function reviewFailureMessage(error, c, trace) {
   return "自动审查服务请求失败，未取得有效结论。";
 }
 export function approvalText(exec, c, explanation) {
-  return `Con's 自动审查：是否允许本次操作？\n${visible(explanation)}${actionText(exec, c)}\n\n允许仅针对这一次调用；拒绝则不执行。`;
+  return `Con's 自动审查：是否允许本次操作？\n${visible(explanation)}${actionText(exec, c)}\n\n「允许一次」仅放行当前调用。拒绝则不执行。`;
 }
