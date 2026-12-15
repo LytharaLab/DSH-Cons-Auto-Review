@@ -10,7 +10,9 @@ window.__ModuleLoader__.load({
 
     function addControls(card, pending, rpc) {
       const actions = card.querySelector("[data-approval-scroll]")?.nextElementSibling;
-      const buttons = actions?.querySelectorAll(":scope > button");
+      // 0.3 places both native actions in a button group within the footer.
+      const buttonGroup = actions?.querySelector(":scope > div:has(> button)") ?? actions;
+      const buttons = buttonGroup?.querySelectorAll(":scope > button");
       if (buttons?.length !== 2) return;
       const [, allow] = buttons;
       const key = pending.displayReason[metadataKey];
@@ -95,8 +97,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function observeApprovals(ctx) {
-      const status = ctx.uiSession.sessionStatus;
+    function observeApprovals(status, getPending, rpc) {
       const mounted = new Map();
       let active = true;
       let scheduled = false;
@@ -113,7 +114,8 @@ window.__ModuleLoader__.load({
 
       function reconcile() {
         const approvals = new Map();
-        for (const { pendingInteraction: pending } of status.getSnapshot().values()) {
+        for (const entry of status.getSnapshot().values()) {
+          const pending = getPending(entry);
           if (pending?.kind === "approval" &&
               typeof pending.displayReason?.[metadataKey] === "string") {
             approvals.set(pending.key, pending);
@@ -133,7 +135,7 @@ window.__ModuleLoader__.load({
         for (const [key, pending] of approvals) {
           if (mounted.has(key)) continue;
           const card = document.querySelector('[data-approval-key="' + CSS.escape(key) + '"]');
-          const dispose = card && addControls(card, pending, ctx.connection.rpc);
+          const dispose = card && addControls(card, pending, rpc);
           if (dispose) mounted.set(key, { card, dispose });
         }
       }
@@ -151,9 +153,12 @@ window.__ModuleLoader__.load({
     return {
       inject: ["uiSession", "connection"],
       apply(ctx) {
-        if (ctx.uiSession.sessionStatus && typeof ctx.connection.rpc?.call === "function") {
-          ctx.effect(() => observeApprovals(ctx));
-        }
+        const { pendingInteractions, sessionStatus } = ctx.uiSession;
+        const status = pendingInteractions ?? sessionStatus;
+        const rpc = ctx.connection.rpc;
+        if (!status || typeof rpc?.call !== "function") return;
+        const getPending = pendingInteractions ? (entry) => entry : (entry) => entry.pendingInteraction;
+        ctx.effect(() => observeApprovals(status, getPending, rpc));
       },
     };
   },

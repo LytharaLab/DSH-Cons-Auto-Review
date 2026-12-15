@@ -8,9 +8,11 @@ function field(a, path) {
     .reduce((v, k) => (v && typeof v === "object" ? v[k] : undefined), a);
 }
 export async function deterministic(exec, ctx, c, signal = exec.signal) {
+  signal.throwIfAborted();
+  if (exec.host !== undefined)
+    return escalate("DCAR_REMOTE_EXECUTION", "Local workspace rules do not cover this execution host");
   if (!c.enabled || !c.rules.enabled)
     return escalate("RULES_DISABLED", "Deterministic rules disabled; use LLM");
-  signal.throwIfAborted();
   const name = exec.name,
     a = exec.arguments;
   if (c.rules.alwaysReviewTools.includes(name))

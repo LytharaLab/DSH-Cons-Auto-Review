@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { rm, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
-import SessionStore, { SessionId } from "@deepseek-ai/dsh-session";
+import * as Session from "@deepseek-ai/dsh-session";
 import Projection from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
-import ToolRuntime from "@deepseek-ai/dsh-tools";
+import ToolRuntime, * as Tools from "@deepseek-ai/dsh-tools";
 import LocalFS from "@deepseek-ai/dsh-fs-local";
 import * as ToolFS from "@deepseek-ai/dsh-tool-fs";
 import LlmRuntime, {
@@ -27,6 +27,10 @@ import { DORMANT_PRESET } from "../src/preset-defaults.js";
 const approvalPackage = JSON.parse(await readFile(new URL(
   "../package.json", import.meta.resolve("@deepseek-ai/dsh-user-approval"),
 ), "utf8"));
+const { SessionId } = Session;
+const SessionStore = Session.default ?? (await import("@deepseek-ai/dsh-session-store")).default;
+const SessionData = Session.default ? undefined
+  : (await import("@deepseek-ai/dsh-session-data-persisted")).default;
 // The service first appeared in 0.2.1; old-version matrix runs do not load it.
 const WorkingDirectory = ToolFS.inject.includes("workingDirectory")
   ? (await import("@deepseek-ai/dsh-working-directory")).default
@@ -36,13 +40,29 @@ const WorkingDirectory = ToolFS.inject.includes("workingDirectory")
 const NativeExecutor = typeof ToolRuntime.prototype.setExecutor === "function"
   ? await import("@deepseek-ai/dsh-tool-executor-native")
   : undefined;
-const ToolExecutionPipeline = NativeExecutor
-  ? (await import("@deepseek-ai/dsh-tools/pipeline")).ToolExecutionPipeline
-  : undefined;
+const rootedTools = typeof ToolRuntime.prototype.setRoot === "function";
+const NativeRegistry = rootedTools ? await import("@deepseek-ai/dsh-tool-registry-native") : undefined;
+const { ToolExecutionPipeline } = NativeExecutor || rootedTools
+  ? await import("@deepseek-ai/dsh-tools/pipeline")
+  : {};
 const AgentRegistry = PermissionPresets.inject.includes("agents")
   ? (await import("@deepseek-ai/dsh-agent")).default
   : undefined;
-const currentHost = approvalPackage.version === "0.2.2-rc.5";
+const currentHost = rootedTools || approvalPackage.version === "0.2.2-rc.5";
+
+async function prepareSession(ctx, id, meta) {
+  if (!SessionData) return ctx.sessions.prepare(SessionId(id), { meta });
+  const data = await ctx.sessionData.create(SessionId(id), meta);
+  return ctx.sessions.prepare(data, { mode: "create" });
+}
+
+async function createSession(ctx, id, meta) {
+  if (!SessionData) return ctx.sessions.create(SessionId(id), { meta });
+  const session = await prepareSession(ctx, id, meta);
+  ctx.effect(() => ctx.sessions.enter(session));
+  ctx.sessions.announce(session);
+  return session;
+}
 class Adapter extends LlmAdapter {
   requests = [];
   text = '{"risk":"low","decision":"allow"}';
@@ -56,15 +76,17 @@ async function mounted(t, options = {}) {
   const f = await fixture(),
     ctx = new Context();
   await ctx.plugin(SessionStore);
+  if (SessionData) await ctx.plugin(SessionData);
   await ctx.plugin(Projection);
   if (AgentRegistry) await ctx.plugin(AgentRegistry);
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(ToolRuntime);
   if (NativeExecutor) await ctx.plugin(NativeExecutor);
+  if (NativeRegistry) await ctx.plugin(NativeRegistry);
   await ctx.plugin(LlmRuntime);
   await ctx.plugin(LocalFS, { cwd: f.cwd });
   if (WorkingDirectory) await ctx.plugin(WorkingDirectory, { defaultDirectory: f.cwd });
-  await ctx.plugin(ToolFS);
+  await ctx.plugin(ToolFS, options.toolFsConfig);
   ctx.provide("shell", { sandboxMode: "workspace-write" });
   await ctx.plugin(Approval, { policy: "ask" });
   let feedback;
@@ -134,7 +156,7 @@ async function mounted(t, options = {}) {
     await rm(f.root, { recursive: true, force: true });
   });
   async function createAgent(id) {
-    const session = ctx.sessions.create(SessionId(id), { meta: { cwd: f.cwd } });
+    const session = await createSession(ctx, id, { cwd: f.cwd });
     const agent = {
       ctx,
       inject() {},
@@ -157,7 +179,9 @@ async function mounted(t, options = {}) {
     session.append("request/header", {
       header: {
         config: { provider: "test", model: "fake" },
-        tools: ctx.tools.schemas(),
+        tools: rootedTools
+          ? ctx.tools.getAll(caller).map((definition) => Tools.projectToolSchema(definition, false))
+          : ctx.tools.schemas(),
       },
       reason: session.requestHeader() ? "change" : "initial",
     });
@@ -188,7 +212,7 @@ async function mounted(t, options = {}) {
     );
     const signal = new AbortController().signal;
     let result;
-    if (NativeExecutor) {
+    if (ToolExecutionPipeline) {
       const batch = await ctx.tools.execute({
         agent: caller,
         calls: [{ type: "tool-call", id, name, arguments: raw }],
@@ -225,7 +249,8 @@ test("a compacted native write retains creation evidence even after overwrite an
   f.ctx.permissionPresets.set(f.session, "CAutoR");
   await f.ctx.workingDirectory.set(f.agent, nested);
   for (const file of ["created.txt", "existing.txt", "created.txt"]) {
-    assert.equal((await f.run("write", { file_path: file, content: "private contents".repeat(500) })).isError, false);
+    const result = await f.run("write", { file_path: file, content: "private contents".repeat(500) });
+    assert.equal(result.isError, false, JSON.stringify(result.error));
   }
   assert.equal(f.adapter.requests.length, 0);
   const nodes = [...f.session.surface.nodes];
@@ -328,6 +353,44 @@ function probe(ctx, name = "probe") {
   });
   return () => runs;
 }
+
+test("a workspace-looking write on a remote host requires native approval and yields no local file evidence", { skip: !rootedTools }, async (t) => {
+  const f = await mounted(t, { toolFsConfig: { write: false }, withApprovalFeedback: true });
+  const paths = [];
+  const remotePath = join(f.cwd, "remote.txt");
+  const localPath = join(f.cwd, "local.txt");
+  f.ctx.tools.register({
+    name: "write", description: "Routing fixture for writes",
+    parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] },
+    output: { schema: { type: "string" }, render: (_args, path) => [{
+      type: "text", text: `<path>${path}</path>\n<type>file</type>\n<content>\nCreated file\n</content>`,
+    }] },
+    host: "bound",
+    resolveHost: ({ file_path }) => file_path === remotePath ? { id: "test-host", cwd: f.cwd } : undefined,
+    async execute({ file_path }) { paths.push(file_path); return file_path; },
+  });
+  f.ctx.permissionPresets.set(f.session, "CAutoR");
+  let asked = 0;
+  f.ctx.on("approval/request", async (request) => {
+    assert.match(request.displayReason.zh, /远程执行主机 "test-host"/);
+    assert.match(request.reason, /远程执行主机 "test-host"/);
+    assert.match(request.displayReason["x-dcar-approval"], /:once$/);
+    return ++asked === 1 ? "rejected" : "allowed-once";
+  });
+  assert.equal((await f.run("write", { file_path: remotePath })).isError, true);
+  assert.deepEqual(paths, []);
+  assert.equal((await f.run("write", { file_path: remotePath })).isError, false);
+  assert.equal((await f.run("write", { file_path: localPath })).isError, false);
+  assert.deepEqual(paths, [remotePath, localPath]);
+  assert.equal(asked, 2);
+  assert.equal(f.adapter.requests.length, 0);
+
+  probe(f.ctx);
+  assert.equal((await f.run("probe", {})).isError, false);
+  const review = f.adapter.requests[0].messages[0].content[0].text;
+  const history = JSON.parse(review.split("\n\n")[5]);
+  assert.deepEqual(history.filter((entry) => entry.kind === "file-outcome").map((entry) => entry.path), [localPath]);
+});
 test("real directory changes keep local writes model-free and reject external relative writes", { skip: !WorkingDirectory }, async (t) => {
   const f = await mounted(t);
   const nested = join(f.cwd, "nested");
@@ -360,7 +423,7 @@ test("real missing cwd recovery and headerless sessions use the host directory",
   assert.equal(await readFile(join(f.cwd, "recovered.txt"), "utf8"), "restored");
   assert.equal(f.ctx.workingDirectory.get(f.session), f.cwd);
 
-  const session = f.ctx.sessions.create(SessionId("headerless"));
+  const session = await createSession(f.ctx, "headerless");
   const agent = { ...f.agent, id: session.id, session };
   f.ctx.permissionPresets.set(session, "CAutoR");
   assert.equal((await f.run("write", { file_path: "fallback.txt", content: "default" }, agent)).isError, false);
@@ -567,8 +630,8 @@ test("saving a new-session default preserves an existing CAutoR session through 
 test("default-setting reload preserves delegated CAutoR review with approval never", async (t) => {
   const f = await mounted(t, { settings: true });
   f.ctx.permissionPresets.set(f.session, "CAutoR");
-  const child = f.ctx.sessions.prepare(SessionId("default-reload-child"), {
-    meta: { cwd: f.cwd, parentSession: f.session.id, origin: "subagent" },
+  const child = await prepareSession(f.ctx, "default-reload-child", {
+    cwd: f.cwd, parentSession: f.session.id, origin: "subagent",
   });
   f.ctx.effect(() => f.ctx.sessions.enter(child));
   if (AgentRegistry) f.ctx.sessions.announce(child);
@@ -874,7 +937,8 @@ async function inner(f, name, args) {
     signal: new AbortController().signal,
   };
   if (!ToolExecutionPipeline) return f.ctx.tools.execute(input);
-  const pipeline = new ToolExecutionPipeline(f.ctx);
+  const source = rootedTools ? { get: (name, agent) => f.ctx.tools.get(name, agent) } : undefined;
+  const pipeline = new ToolExecutionPipeline(f.ctx, source);
   const prepared = await pipeline.prepare(input);
   const outcome = prepared.kind === "dispatch" ? await pipeline.dispatch(prepared.exec) : prepared;
   return pipeline.complete(prepared.exec, outcome);
@@ -909,8 +973,8 @@ test("PTC inner unknown call is reviewed using its actual binding arguments", as
 test("subagent inheritance is captured at creation and survives later parent permission changes", async (t) => {
   const f = await mounted(t);
   f.ctx.permissionPresets.set(f.session, "CAutoR");
-  const child = f.ctx.sessions.create(SessionId("child"), {
-    meta: { cwd: f.cwd, parentSession: f.session.id, origin: "subagent" },
+  const child = await createSession(f.ctx, "child", {
+    cwd: f.cwd, parentSession: f.session.id, origin: "subagent",
   });
   child.append("sandbox/mode", {
     mode: "danger-full-access",
@@ -974,8 +1038,8 @@ for (const [outcome, executes] of [
 test("a parent permission change during the child creation window does not drop captured DCAR review", async (t) => {
   const f = await mounted(t);
   f.ctx.permissionPresets.set(f.session, "CAutoR");
-  const child = f.ctx.sessions.prepare(SessionId("racing-child"), {
-    meta: { cwd: f.cwd, parentSession: f.session.id, origin: "subagent" },
+  const child = await prepareSession(f.ctx, "racing-child", {
+    cwd: f.cwd, parentSession: f.session.id, origin: "subagent",
   });
   f.ctx.effect(() => f.ctx.sessions.enter(child));
   f.ctx.permissionPresets.set(f.session, "workspace-write");

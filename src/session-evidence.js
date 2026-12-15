@@ -101,6 +101,7 @@ function commandOperands(command) {
 export function sessionEvidence(session, events, action, currentCwd) {
   const native = new Map();
   const inner = new Map();
+  const remoteCalls = new Set();
   const files = new Map();
   const shells = [];
   let cwd = session.header.cwd;
@@ -129,10 +130,15 @@ export function sessionEvidence(session, events, action, currentCwd) {
       step = data;
       native.clear();
       inner.clear();
+      remoteCalls.clear();
     } else if (event.type === "step/end" || event.type === "turn/end") {
       step = undefined;
     }
     if (!step) continue;
+    if (event.type === "approval/asked" && data.reason?.endsWith("\n[DCAR_REMOTE_EXECUTION]")) {
+      remoteCalls.add(data.callId);
+      continue;
+    }
     if (event.type === "tool/call" && data.turn === step.turn && data.step === step.step) {
       native.set(data.callId, { data, cwd });
       continue;
@@ -155,7 +161,7 @@ export function sessionEvidence(session, events, action, currentCwd) {
           call?.data.rootCallId !== data.rootCallId) continue;
       result = data;
     }
-    if (!call) continue;
+    if (!call || remoteCalls.has(call.data.callId ?? call.data.subCallId)) continue;
     const { name } = call.data;
     if (shellTools.has(name)) {
       const summary = recordShell(name, argumentsOf(call.data.arguments), result, call.cwd, event.seq, wanted);

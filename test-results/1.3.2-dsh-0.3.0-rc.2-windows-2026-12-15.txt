@@ -1,0 +1,26 @@
+DCAR 1.3.2 / DSH 0.3.0-rc.2 / Windows / 2026-12-15 (UTC+08:00)
+
+Windows PowerShell, Node.js 26.13.0, npm 11.20.0.
+
+DSH 0.3.0-rc.2 passed 126 tests with no skips or failures.
+DSH 0.2.2-rc.5 passed 125 tests with one skip and no failures.
+DSH 0.1.7-rc.2 passed 119 tests with seven skips and no failures.
+Skips are for cases that use services or APIs absent from that host version.
+
+The bundled DSH CLI accepted the local npm tarball in an isolated Web profile.
+Edge ran the shipped Web interface with a local model fixture. The original
+approval card widths were preserved at 1640, 760, and 480 CSS pixels. The note
+field and Remember and allow appeared inside the original action row. Enter
+while the note field was focused kept the approval open. Remember and allow
+permitted an identical repeat, and a changed argument prompted again. Reject
+prevented execution. The native Allow once button still worked. All three
+submitted notes returned HTTP 200 through the approved feedback endpoint.
+
+The host integration test used the real native tool registry and approval
+service with a simulated execution target. A workspace-looking remote write
+required single-call approval. A rejected call never reached the tool body.
+The approved remote write produced no local file evidence, while the local
+write remained model-free and its file result was available to the reviewer.
+
+The tests used disposable profiles and model fixtures. They did not launch
+the user's Desktop profile or connect to a physical remote execution host.

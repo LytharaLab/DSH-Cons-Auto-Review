@@ -67,7 +67,15 @@ export class ReviewEngine {
       code = first.code;
       reason = first.reason;
       if (first.kind === "allow") result = { kind: "allow" };
-      else {
+      else if (code === "DCAR_REMOTE_EXECUTION") {
+        const host = bounded(JSON.stringify(exec.host.id), c.review.maxReasonChars);
+        const directory = exec.host.cwd === undefined ? "由主机决定" :
+          bounded(JSON.stringify(exec.host.cwd), c.review.maxActionChars);
+        displayReason = `本次操作将在远程执行主机 ${host} 上运行。\n远程工作目录：${directory}`;
+        result = this.nonAllow(exec, c.review.allowAsk ? "ask" : "deny", reason, code, c, displayReason);
+        // Mark the durable reason while preserving the Chinese prompt on raw-reason surfaces.
+        if (result.kind === "ask") result.reason += `\n[${code}]`;
+      } else {
         layer = "llm";
         const timer = new AbortController();
         const timeout = setTimeout(
