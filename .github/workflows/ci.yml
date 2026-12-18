@@ -21,17 +21,17 @@ jobs:
       fail-fast: false
       matrix:
         node: ['22', '24']
-        dsh: ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2']
+        dsh: ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '${{ matrix.node }}'
           cache: npm
-      - if: matrix.dsh == '0.3.0-rc.2'
+      - if: matrix.dsh == '0.3.0-rc.4'
         run: npm ci --legacy-peer-deps
       - name: Select the DSH compatibility matrix version
-        if: matrix.dsh != '0.3.0-rc.2'
+        if: matrix.dsh != '0.3.0-rc.4'
         env:
           DSH_TEST_VERSION: '${{ matrix.dsh }}'
         run: |
@@ -40,11 +40,16 @@ jobs:
           import { execFileSync } from 'node:child_process';
           const p = JSON.parse(readFileSync('package.json', 'utf8'));
           const version = process.env.DSH_TEST_VERSION;
+          const modern = version.startsWith('0.3.');
           const legacy = !version.startsWith('0.2.2-');
           const modernOnly = new Set(['session-data', 'session-data-persisted', 'session-persistence', 'session-store', 'tool-registry-native']);
           const rc5Only = new Set(['error', 'workspace', 'subprocess']);
           for (const name of Object.keys(p.devDependencies)) {
             if (!name.startsWith('@deepseek-ai/dsh-')) continue;
+            if (modern) {
+              p.devDependencies[name] = version;
+              continue;
+            }
             const service = name.slice('@deepseek-ai/dsh-'.length);
             if (modernOnly.has(service) || (legacy && service === 'agent') ||
                 (legacy && !version.startsWith('0.2.1-') && service === 'working-directory')) {
@@ -53,12 +58,12 @@ jobs:
               p.devDependencies[name] = rc5Only.has(service) ? '0.2.2-rc.5' : version;
             }
           }
-          if (!legacy) p.devDependencies['@deepseek-ai/dsh-tool-executor-native'] = version;
+          if (!modern && !legacy) p.devDependencies['@deepseek-ai/dsh-tool-executor-native'] = version;
           Object.assign(p.devDependencies, {
-            '@deepseek-ai/cordis': legacy ? '4.0.4' : '4.1.0',
-            '@deepseek-ai/cordis-plugin-include': '1.1.0',
-            '@deepseek-ai/cordis-plugin-loader': legacy ? '1.0.5' : '1.1.0',
-            '@deepseek-ai/schemastery': legacy ? '3.18.4' : '3.19.0',
+            '@deepseek-ai/cordis': modern ? '4.2.0' : legacy ? '4.0.4' : '4.1.0',
+            '@deepseek-ai/cordis-plugin-include': modern ? '1.2.0' : '1.1.0',
+            '@deepseek-ai/cordis-plugin-loader': modern ? '1.2.0' : legacy ? '1.0.5' : '1.1.0',
+            '@deepseek-ai/schemastery': modern ? '3.20.0' : legacy ? '3.18.4' : '3.19.0',
           });
           writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
           execFileSync('npm', ['install', '--package-lock=false', '--legacy-peer-deps'], { stdio: 'inherit' });

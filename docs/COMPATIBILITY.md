@@ -2,7 +2,9 @@
 
 ## 支持版本
 
-DCAR 1.3.2 支持 DSH **0.1.7-rc.2**、**0.2.0-rc.2**、**0.2.1-rc.2**、**0.2.1-rc.5**、**0.2.2-rc.1**、**0.2.2-rc.5** 和 **0.3.0-rc.2**。关键路径使用官方扩展点 `tools/pre-execute`、权限 Session 投影、命令注册表、文件系统解析和 `ctx.llm.stream`。
+DCAR 1.3.3 支持 DSH **0.1.7-rc.2**、**0.2.0-rc.2**、**0.2.1-rc.2**、**0.2.1-rc.5**、**0.2.2-rc.1**、**0.2.2-rc.5**、**0.3.0-rc.2** 和 **0.3.0-rc.4**。关键路径使用官方扩展点 `tools/pre-execute`、权限 Session 投影、命令注册表、文件系统解析和 `ctx.llm.stream`。
+
+[DSH 0.3.0-rc.4 源码基线](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3)。兼容性矩阵使用 rc.4 发布依赖和 Cordis 4.2.1 验证现有权限、会话、工具、原生审批与模型审查。rc.2 继续使用该版本对应的 Cordis 4.2.0 单独验证。
 
 [DSH 0.3.0-rc.2 源码基线](https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee)。DCAR 适配新版待处理交互订阅及原生审批卡片的按钮分组。集成测试使用对应版本的会话存储和原生工具注册表，继续验证现有审批、会话历史、默认权限及子 Agent 行为。
 
